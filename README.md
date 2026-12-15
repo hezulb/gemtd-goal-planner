@@ -4,8 +4,8 @@ A lightweight, 100% read-only Tampermonkey / Violentmonkey overlay for **[Gem To
 
 ## Install
 
-1. Install [Tampermonkey](https://www.google.com/search?q=https%3A%2F%2Fwww.tampermonkey.net%2F) or [Violentmonkey](https://www.google.com/search?q=https%3A%2F%2Fviolentmonkey.github.io%2F).
-2. Click to install: **[Install gemtd\_planner.user.js](https://www.google.com/search?q=https%3A%2F%2Fraw.githubusercontent.com%2Fhezulb%2Fgemtd-goal-planner%2Fmain%2Fgemtd_planner.user.js)**
+1. Install [Tampermonkey](https://www.tampermonkey.net/) or [Violentmonkey](https://violentmonkey.github.io/).
+2. Click to install: **[Install `gemtd_planner.user.js`](https://raw.githubusercontent.com/hezulb/gemtd-goal-planner/main/gemtd_planner.user.js)**
 3. Open [gemtowerdefense.com](https://www.gemtowerdefense.com/) and start or resume a match.
 
 Updates are pulled automatically from this repository via `@updateURL` and `@downloadURL`.
@@ -26,4 +26,4 @@ Updates are pulled automatically from this repository via `@updateURL` and `@dow
 
 ## License
 
-[MIT](https://www.google.com/search?q=LICENSE)
+[MIT](LICENSE)
