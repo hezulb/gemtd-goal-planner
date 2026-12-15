@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         GemTD Goal Planner (Read-Only)
 // @namespace    https://www.gemtowerdefense.com/
-// @version      1.3.1
+// @version      1.3.2
 // @author       hezulb
 // @license      MIT
 // @homepageURL  https://github.com/hezulb/gemtd-goal-planner
@@ -24,7 +24,7 @@
     window.__GTP_MOUNTED__ = true;
   }
 
-  const SCRIPT_VERSION = '1.3.1';
+  const SCRIPT_VERSION = '1.3.2';
 
   // =========================================================================
   // 1. CORE DATA, CONSTANTS & RECIPES
@@ -2157,29 +2157,71 @@
   // =========================================================================
   // 7. PHASER SCENE HOOK & POLLING LOOP (100% Read-Only)
   // =========================================================================
-  let hookInstalled = false;
+  let gemtdHooked = false;
+  let phaserHooked = false;
   function attachSceneHook() {
-    if (liveScene || hookInstalled) return;
-    const P = window.Phaser;
-    if (!P || !P.Scene || !P.Scene.prototype) return;
-    hookInstalled = true;
-    const proto = P.Scene.prototype;
-    const hookNames = ['update', 'render'];
-    const origs = {};
-    let hooked = false;
-    for (const name of hookNames) {
-      if (typeof proto[name] !== 'function') continue;
-      origs[name] = proto[name];
-      proto[name] = function (...args) {
-        if (!hooked && Array.isArray(this.towers)) {
-          hooked = true;
-          for (const h of Object.keys(origs)) proto[h] = origs[h];
-          liveScene = this;
-          window.__GTD_SCENE__ = this;
-          syncFromPage(true);
-        }
-        return origs[name].apply(this, args);
-      };
+    if (liveScene && liveScene.sys && liveScene.sys.isDestroyed) {
+      liveScene = null;
+      if (window.__GTD_SCENE__ && window.__GTD_SCENE__.sys && window.__GTD_SCENE__.sys.isDestroyed) {
+        window.__GTD_SCENE__ = null;
+      }
+      gemtdHooked = false;
+      phaserHooked = false;
+    }
+    if (liveScene) return;
+    if (window.__GTD_SCENE__ && !(window.__GTD_SCENE__.sys && window.__GTD_SCENE__.sys.isDestroyed)) {
+      liveScene = window.__GTD_SCENE__;
+      syncFromPage(true);
+      return;
+    }
+
+    // Primary: GemTD exposes its game scene class on window.GemTD.default.prototype
+    if (!gemtdHooked && window.GemTD && window.GemTD.default && window.GemTD.default.prototype) {
+      const proto = window.GemTD.default.prototype;
+      const hookNames = [
+        'pointerMove', 'towerClicked', 'mapClicked', 'setSelectedTower',
+        'updateInfoText', 'stepSimulation', 'revealPlacedTower',
+        'keepClicked', 'repickClicked', 'update',
+      ];
+      const origs = {};
+      let captured = false;
+      for (const name of hookNames) {
+        if (typeof proto[name] !== 'function') continue;
+        origs[name] = proto[name];
+        proto[name] = function (...args) {
+          if (!captured && this && (Array.isArray(this.towers) || typeof this.captureSaveSnapshot === 'function')) {
+            captured = true;
+            for (const h of Object.keys(origs)) proto[h] = origs[h];
+            liveScene = this;
+            window.__GTD_SCENE__ = this;
+            syncFromPage(true);
+          }
+          return origs[name].apply(this, args);
+        };
+      }
+      if (Object.keys(origs).length > 0) gemtdHooked = true;
+    }
+
+    // Fallback: Phaser.Scene.prototype (only mark hooked if at least one method was wrapped)
+    if (!phaserHooked && window.Phaser && window.Phaser.Scene && window.Phaser.Scene.prototype) {
+      const proto = window.Phaser.Scene.prototype;
+      const origs = {};
+      let captured = false;
+      for (const name of ['update', 'render']) {
+        if (typeof proto[name] !== 'function') continue;
+        origs[name] = proto[name];
+        proto[name] = function (...args) {
+          if (!captured && this && Array.isArray(this.towers)) {
+            captured = true;
+            for (const h of Object.keys(origs)) proto[h] = origs[h];
+            liveScene = this;
+            window.__GTD_SCENE__ = this;
+            syncFromPage(true);
+          }
+          return origs[name].apply(this, args);
+        };
+      }
+      if (Object.keys(origs).length > 0) phaserHooked = true;
     }
   }
 
