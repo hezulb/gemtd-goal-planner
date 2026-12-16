@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         GemTD Goal Planner (Read-Only)
 // @namespace    https://www.gemtowerdefense.com/
-// @version      1.3.2
+// @version      1.3.3
 // @author       hezulb
 // @license      MIT
 // @homepageURL  https://github.com/hezulb/gemtd-goal-planner
@@ -24,7 +24,7 @@
     window.__GTP_MOUNTED__ = true;
   }
 
-  const SCRIPT_VERSION = '1.3.2';
+  const SCRIPT_VERSION = '1.3.3';
 
   // =========================================================================
   // 1. CORE DATA, CONSTANTS & RECIPES
@@ -1083,7 +1083,7 @@
     const N = 1200;
     const C_N = 600;
     const pool = poolOverride || generateCRNPool(probs, N);
-    const needContracts = state.mode === 'season3' && !activeContract && !state.isWaveActive;
+    const needContracts = state.mode === 'season3' && state.contractsEnabled !== false && !activeContract && !state.isWaveActive;
     const tierWt = (r) => !r.hasAny ? 0 : (r.bestTier === 1 ? 6 : (r.bestTier === 2 ? (r.has1T || r.hasFinish ? 3 : 1.5) : 1));
 
     // 1. Repick Odds (and simultaneously accumulate shared C_N prefix baseline when contracts are needed!)
@@ -1302,15 +1302,9 @@
       }
     }
 
-    let btnHidden = false;
-    for (const btn of [scene.gemContractButton, scene.contractButton, scene.placeGemButton]) {
-      if (btn && typeof btn === 'object' && (btn.visible === false || btn.active === false || (typeof btn.alpha === 'number' && btn.alpha < 0.7) || (btn.input && btn.input.enabled === false))) {
-        btnHidden = true; break;
-      }
-    }
     const phaseStr = String(scene.gameState || scene.phase || scene.gamePhase || scene.turnState || (snap && (snap.phase || snap.gameState)) || '');
-    const flagWave = !!(scene.waveInProgress || scene.waveActive || scene.isWaveActive || scene.inWave || scene.spawning || btnHidden ||
-      (scene.buildPhase === false) || (scene.canBuild === false) || /wave|combat|fight|spawn|running/i.test(phaseStr));
+    const flagWave = !!(scene.waveInProgress || scene.waveActive || scene.isWaveActive || scene.inWave || scene.spawning ||
+      /wave|combat|fight|spawn|running/i.test(phaseStr));
 
     return { hasActiveEnemies, flagWave, waveActiveSignal: hasActiveEnemies || flagWave };
   }
@@ -1319,8 +1313,8 @@
     if (!scene) return null;
     const snap = typeof scene.captureSaveSnapshot === 'function' ? scene.captureSaveSnapshot() : null;
     const ruleset = typeof scene.getActiveRuleset === 'function' ? scene.getActiveRuleset() : null;
-    const modeStr = (ruleset && ruleset.mode) || scene.requestedPlayMode || (snap && snap.runMode) || 'classic';
-    const mode = /season/i.test(String(modeStr)) ? 'season3' : 'classic';
+    const modeStr = (ruleset && (ruleset.mode || ruleset.id || ruleset.key || ruleset.name)) ||
+      scene.requestedPlayMode || (snap && (snap.runMode || snap.mode || snap.ruleset)) || 'classic';
     const level = (snap && typeof snap.gameLevel === 'number') ? snap.gameLevel : 1;
     const chanceLevel = (snap && typeof snap.qualityLevel === 'number') ? snap.qualityLevel : 0;
     const gold = typeof scene.gold === 'number' ? scene.gold : ((snap && typeof snap.gold === 'number') ? snap.gold : 0);
@@ -1340,6 +1334,11 @@
         try { const p = scene.getGemContractPrice(gk); if (typeof p === 'number' && p > 0) liveContractPrices[k] = p; } catch (_) {}
       }
     }
+    const contractsDisabledByRuleset = !!(ruleset && (
+      ruleset.gemContracts === false || ruleset.enableGemContracts === false || ruleset.contracts === false
+    ));
+    const mode = (/season|^s[2-9]\b/i.test(String(modeStr)) || Object.keys(liveContractPrices).length > 0) ? 'season3' : 'classic';
+    const contractsEnabled = mode === 'season3' && !contractsDisabledByRuleset;
 
     const boardGeo = calibrateBoardGeometry(scene, snap);
     const toTile = (t) => {
@@ -1425,9 +1424,11 @@
       pickCanDg = [];
     }
 
+    const isWaveActive = (picks.length === 0 || pickResolved) && waveActiveSignal;
+
     return {
-      mode, level, chanceLevel, gold, lives, nextLifeCost, nextLifeIsLive, repicksUsed,
-      isWaveActive: waveActiveSignal, pickResolved, roundArrLen: roundArr.length,
+      mode, contractsEnabled, level, chanceLevel, gold, lives, nextLifeCost, nextLifeIsLive, repicksUsed,
+      isWaveActive, pickResolved, roundArrLen: roundArr.length,
       freeRepick: liveRepickPrice === 0,
       liveRepickPrice, liveProbs, activeGemContract, purchaseTier, liveContractPrices,
       board, specials, slates, towerPositions, roundPositions, picks, pickCanDg, boardGeo,
@@ -1950,7 +1951,7 @@
   }
 
   function renderContractsList(actC) {
-    if (state.mode !== 'season3' || state.isWaveActive || actC || !lastOddsCache || lastOddsCache.contracts.length === 0) {
+    if (state.mode !== 'season3' || state.contractsEnabled === false || state.isWaveActive || actC || !lastOddsCache || lastOddsCache.contracts.length === 0) {
       elContracts.innerHTML = '';
       return;
     }
