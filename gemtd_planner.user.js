@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         GemTD Goal Planner (Read-Only)
 // @namespace    https://www.gemtowerdefense.com/
-// @version      1.4.0
+// @version      1.4.1
 // @author       hezulb
 // @license      MIT
 // @homepageURL  https://github.com/hezulb/gemtd-goal-planner
@@ -24,7 +24,7 @@
     window.__GTP_MOUNTED__ = true;
   }
 
-  const SCRIPT_VERSION = '1.4.0';
+  const SCRIPT_VERSION = '1.4.1';
 
   // =========================================================================
   // 1. CORE DATA, CONSTANTS & RECIPES
@@ -181,30 +181,30 @@
     const targets = {
       paragon: { mode: '1t', tier: 1 },
       '6O': { mode: '1t', tier: 1 },
-      '6A': { mode: '1t', tier: 3 },
-      '6D': { mode: '1t', tier: 3 },
-      '6E': { mode: '1t', tier: 3 },
+      '6D': { mode: '1t', tier: 1 },
+      '6E': { mode: '1t', tier: 1 },
+      '6A': { mode: '1t', tier: 2 },
+      '6R': { mode: '1t', tier: 2 },
+      '6S': { mode: '1t', tier: 2 },
       '6Q': { mode: '1t', tier: 3 },
-      '6R': { mode: '1t', tier: 3 },
-      '6S': { mode: '1t', tier: 3 },
       '6T': { mode: '1t', tier: 3 },
-      slate_ancient: { mode: '1t',  tier: 2 },
-      slate_elder:   { mode: '1t',  tier: 2 },
-      slate_wraith:  { mode: 'off', tier: 3 },
-      slate_viper:   { mode: 'off', tier: 3 },
-      sp_black_opal:   { mode: '1t',    tier: 2 },
-      sp_gold:         { mode: 'multi', tier: 2 },
-      sp_dark_emerald: { mode: 'multi', tier: 2 },
-      sp_pink_diamond: { mode: 'multi', tier: 2 },
-      sp_tourmaline:   { mode: '1t',    tier: 2 },
-      sp_blood_stone:  { mode: '1t',    tier: 2 },
-      sp_uranium:      { mode: '1t',    tier: 2 },
-      sp_yellow_saph:  { mode: '1t',    tier: 2 },
-      sp_jade:         { mode: '1t',    tier: 2 },
-      sp_red_crystal:  { mode: '1t',    tier: 2 },
-      sp_star_ruby:    { mode: 'off',   tier: 3 },
-      sp_malachite:    { mode: 'off',   tier: 3 },
-      sp_silver:       { mode: 'off',   tier: 3 },
+      slate_ancient: { mode: '1t',    tier: 1 },
+      slate_wraith:  { mode: '1t',    tier: 1 },
+      slate_viper:   { mode: 'multi', tier: 1 },
+      slate_elder:   { mode: '1t',    tier: 3 },
+      sp_black_opal:   { mode: 'multi',      tier: 2 },
+      sp_gold:         { mode: 'multi',      tier: 1 },
+      sp_dark_emerald: { mode: 'multi',      tier: 1 },
+      sp_pink_diamond: { mode: 'multi_perf', tier: 1 },
+      sp_tourmaline:   { mode: 'multi',      tier: 2 },
+      sp_blood_stone:  { mode: '1t',         tier: 2 },
+      sp_uranium:      { mode: '1t',         tier: 2 },
+      sp_yellow_saph:  { mode: 'multi',      tier: 2 },
+      sp_jade:         { mode: 'multi',      tier: 1 },
+      sp_red_crystal:  { mode: 'multi',      tier: 2 },
+      sp_star_ruby:    { mode: '1t',         tier: 2 },
+      sp_malachite:    { mode: '1t',         tier: 3 },
+      sp_silver:       { mode: '1t',         tier: 2 },
     };
     return { maxPending: 3, autoFinishBoardPartials: true, targets };
   }

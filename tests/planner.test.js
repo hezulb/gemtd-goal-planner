@@ -40,13 +40,36 @@ describe('Core constants & default config', () => {
     }
   });
 
-  it('builds a valid default config with expected defaults', () => {
+  it('builds a valid default config with expected S3 defaults', () => {
     const cfg = buildDefaultConfig();
     assert.equal(cfg.maxPending, 3);
     assert.equal(cfg.autoFinishBoardPartials, true);
-    assert.equal(cfg.targets.paragon.mode, '1t');
-    assert.equal(cfg.targets['6O'].tier, 1);
-    assert.equal(cfg.targets.sp_gold.mode, 'multi');
+    assert.deepEqual(cfg.targets.paragon, { mode: '1t', tier: 1 });
+    assert.deepEqual(cfg.targets['6D'], { mode: '1t', tier: 1 });
+    assert.deepEqual(cfg.targets['6E'], { mode: '1t', tier: 1 });
+    assert.deepEqual(cfg.targets['6O'], { mode: '1t', tier: 1 });
+    assert.deepEqual(cfg.targets['6A'], { mode: '1t', tier: 2 });
+    assert.deepEqual(cfg.targets['6R'], { mode: '1t', tier: 2 });
+    assert.deepEqual(cfg.targets['6S'], { mode: '1t', tier: 2 });
+    assert.deepEqual(cfg.targets['6Q'], { mode: '1t', tier: 3 });
+    assert.deepEqual(cfg.targets['6T'], { mode: '1t', tier: 3 });
+    assert.deepEqual(cfg.targets.slate_ancient, { mode: '1t', tier: 1 });
+    assert.deepEqual(cfg.targets.slate_wraith, { mode: '1t', tier: 1 });
+    assert.deepEqual(cfg.targets.slate_elder, { mode: '1t', tier: 3 });
+    assert.deepEqual(cfg.targets.slate_viper, { mode: 'multi', tier: 1 });
+    assert.deepEqual(cfg.targets.sp_gold, { mode: 'multi', tier: 1 });
+    assert.deepEqual(cfg.targets.sp_dark_emerald, { mode: 'multi', tier: 1 });
+    assert.deepEqual(cfg.targets.sp_jade, { mode: 'multi', tier: 1 });
+    assert.deepEqual(cfg.targets.sp_pink_diamond, { mode: 'multi_perf', tier: 1 });
+    assert.deepEqual(cfg.targets.sp_black_opal, { mode: 'multi', tier: 2 });
+    assert.deepEqual(cfg.targets.sp_tourmaline, { mode: 'multi', tier: 2 });
+    assert.deepEqual(cfg.targets.sp_red_crystal, { mode: 'multi', tier: 2 });
+    assert.deepEqual(cfg.targets.sp_yellow_saph, { mode: 'multi', tier: 2 });
+    assert.deepEqual(cfg.targets.sp_blood_stone, { mode: '1t', tier: 2 });
+    assert.deepEqual(cfg.targets.sp_uranium, { mode: '1t', tier: 2 });
+    assert.deepEqual(cfg.targets.sp_star_ruby, { mode: '1t', tier: 2 });
+    assert.deepEqual(cfg.targets.sp_silver, { mode: '1t', tier: 2 });
+    assert.deepEqual(cfg.targets.sp_malachite, { mode: '1t', tier: 3 });
   });
 });
 
@@ -119,18 +142,18 @@ describe('evaluatePlan & detectPendingSets', () => {
 
     const s3Full = evaluatePlan(picks3x4, {}, [], cfg, null, false, null, 3);
     const s3Fast = evaluatePlan(picks3x4, {}, [], cfg, null, true, null, 3);
-    assert.equal(s3Full.hasP1, true);
-    assert.equal(s3Fast.hasP1, true);
+    assert.equal(s3Full.has1T, true);
+    assert.equal(s3Fast.has1T, true);
 
     const cl3Full = evaluatePlan(picks3x4, {}, [], cfg, null, false, null, 4);
     const cl3Fast = evaluatePlan(picks3x4, {}, [], cfg, null, true, null, 4);
-    assert.equal(cl3Full.hasP1, false);
-    assert.equal(cl3Fast.hasP1, false);
+    assert.equal(cl3Full.has1T, false);
+    assert.equal(cl3Fast.has1T, false);
 
     const cl4Full = evaluatePlan(picks4x4, {}, [], cfg, null, false, null, 4);
     const cl4Fast = evaluatePlan(picks4x4, {}, [], cfg, null, true, null, 4);
-    assert.equal(cl4Full.hasP1, true);
-    assert.equal(cl4Fast.hasP1, true);
+    assert.equal(cl4Full.has1T, true);
+    assert.equal(cl4Fast.has1T, true);
     assert.match(cl4Full.matches[0].title, /4× 4O/);
   });
 
@@ -166,7 +189,7 @@ describe('detectNearOneTurnGoals (mid-pick placement prompts)', () => {
   it('returns empty array when picks is empty, has 5 picks, or no 1T goal is 1 gem away', () => {
     const cfg = buildDefaultConfig();
     assert.deepEqual(detectNearOneTurnGoals([], cfg), []);
-    assert.deepEqual(detectNearOneTurnGoals(['0A', '0R'], cfg), []);
+    assert.deepEqual(detectNearOneTurnGoals(['0A', '0D'], cfg), []);
     assert.deepEqual(detectNearOneTurnGoals(['4O', '3D', '0A', '0R', '0E'], cfg), []);
   });
 
@@ -212,7 +235,8 @@ describe('detectNearOneTurnGoals (mid-pick placement prompts)', () => {
     const done = detectNearOneTurnGoals(['4O', '3D', '2Q'], cfg);
     assert.ok(!done.some((g) => g.uid === 'near_sp:black_opal'));
 
-    // Off target (Silver Knight = 0T + 0D + 0S) -> excluded
+    // Off target (Silver Knight = 0T + 0D + 0S) -> excluded when mode is off
+    cfg.targets.sp_silver.mode = 'off';
     const offRes = detectNearOneTurnGoals(['0T', '0D'], cfg);
     assert.ok(!offRes.some((g) => g.uid === 'near_sp:silver'));
   });
@@ -287,7 +311,39 @@ describe('Contract parser & analytical/CRN odds', () => {
   });
 
   it('matches golden CRN output bit-for-bit on a 1200-trial Season 3 pool', () => {
-    const cfg = buildDefaultConfig();
+    // Explicit frozen config so CRN math parity stays independent of default preset tuning
+    const cfg = {
+      maxPending: 3,
+      autoFinishBoardPartials: true,
+      targets: {
+        paragon: { mode: '1t', tier: 1 },
+        '6O': { mode: '1t', tier: 1 },
+        '6A': { mode: '1t', tier: 3 },
+        '6D': { mode: '1t', tier: 3 },
+        '6E': { mode: '1t', tier: 3 },
+        '6Q': { mode: '1t', tier: 3 },
+        '6R': { mode: '1t', tier: 3 },
+        '6S': { mode: '1t', tier: 3 },
+        '6T': { mode: '1t', tier: 3 },
+        slate_ancient: { mode: '1t', tier: 2 },
+        slate_elder: { mode: '1t', tier: 2 },
+        slate_wraith: { mode: 'off', tier: 3 },
+        slate_viper: { mode: 'off', tier: 3 },
+        sp_black_opal: { mode: '1t', tier: 2 },
+        sp_gold: { mode: 'multi', tier: 2 },
+        sp_dark_emerald: { mode: 'multi', tier: 2 },
+        sp_pink_diamond: { mode: 'multi', tier: 2 },
+        sp_tourmaline: { mode: '1t', tier: 2 },
+        sp_blood_stone: { mode: '1t', tier: 2 },
+        sp_uranium: { mode: '1t', tier: 2 },
+        sp_yellow_saph: { mode: '1t', tier: 2 },
+        sp_jade: { mode: '1t', tier: 2 },
+        sp_red_crystal: { mode: '1t', tier: 2 },
+        sp_star_ruby: { mode: 'off', tier: 3 },
+        sp_malachite: { mode: 'off', tier: 3 },
+        sp_silver: { mode: 'off', tier: 3 },
+      },
+    };
     let seed = 1337;
     const rand = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
     const probs = CHANCE_TABLE[8];

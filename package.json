@@ -1,6 +1,6 @@
 {
   "name": "gemtd-goal-planner",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "private": true,
   "description": "Local development & test environment for the GemTD Goal Planner userscript.",
   "license": "MIT",
