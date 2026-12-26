@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         GemTD Goal Planner (Read-Only)
 // @namespace    https://www.gemtowerdefense.com/
-// @version      1.3.3
+// @version      1.4.0
 // @author       hezulb
 // @license      MIT
 // @homepageURL  https://github.com/hezulb/gemtd-goal-planner
@@ -24,7 +24,7 @@
     window.__GTP_MOUNTED__ = true;
   }
 
-  const SCRIPT_VERSION = '1.3.3';
+  const SCRIPT_VERSION = '1.4.0';
 
   // =========================================================================
   // 1. CORE DATA, CONSTANTS & RECIPES
@@ -265,8 +265,22 @@
   const _fpG = new Int8Array(8);
   const _fc5 = new Uint8Array(8);
   const _fc4 = new Uint8Array(8);
+  const _fastRes = { hasAny: false, hasP1: false, has1T: false, hasFinish: false, bestTier: 99, bestAction: 0 };
 
   // Zero-allocation backtracking existence check (0 or 1 downgrade per pick) for fastMode MC
+  function canMatchFastBt(pQ, pG, n, rQ, rG, m, j) {
+    if (j === m) return true;
+    const qn = rQ[j], gn = rG[j];
+    for (let i = 0; i < n; i++) {
+      if (!_fUsed[i] && pG[i] === gn && (pQ[i] === qn || pQ[i] === qn + 1)) {
+        _fUsed[i] = 1;
+        if (canMatchFastBt(pQ, pG, n, rQ, rG, m, j + 1)) return true;
+        _fUsed[i] = 0;
+      }
+    }
+    return false;
+  }
+
   function canMatchFast(pQ, pG, n, rQ, rG, m) {
     if (m > n) return false;
     if (m === 1) {
@@ -277,19 +291,7 @@
       return false;
     }
     for (let i = 0; i < n; i++) _fUsed[i] = 0;
-    function bt(j) {
-      if (j === m) return true;
-      const qn = rQ[j], gn = rG[j];
-      for (let i = 0; i < n; i++) {
-        if (!_fUsed[i] && pG[i] === gn && (pQ[i] === qn || pQ[i] === qn + 1)) {
-          _fUsed[i] = 1;
-          if (bt(j + 1)) return true;
-          _fUsed[i] = 0;
-        }
-      }
-      return false;
-    }
-    return bt(0);
+    return canMatchFastBt(pQ, pG, n, rQ, rG, m, 0);
   }
 
   // Zero-alloc check: can picks produce single kept gem (qn, gn) via:
@@ -495,16 +497,82 @@
     return pending;
   }
 
-  function evaluatePlanFast(picks, boardSlates, config, pending, jumpNeed = 3) {
-    const n = picks.length;
+  function compileFastPlan(boardSlates, config, pending, jumpNeed = 3) {
+    const targets = config.targets;
+    const parCfg = targets.paragon;
+    const parTier = (parCfg && parCfg.mode !== 'off') ? parCfg.tier : 0;
+
+    const greatList = [];
+    for (let gi = 0; gi < 8; gi++) {
+      const tCfg = targets[`6${GEM_CODES[gi]}`];
+      if (tCfg && tCfg.mode !== 'off') {
+        greatList.push({ gi, tier: tCfg.tier, rank: gi === GEM_TO_IDX.O ? ACTION_RANK.GREAT_OPAL : ACTION_RANK.GREAT_GEM });
+      }
+    }
+
+    const sp1T = [];
+    for (let si = 0; si < SPECIALS.length; si++) {
+      const sp = SPECIALS[si];
+      const tCfg = targets[`sp_${sp.id}`];
+      if (tCfg && tCfg.mode !== 'off') sp1T.push({ req: sp._req, tier: tCfg.tier });
+    }
+
+    const cs1T = [];
+    for (let ci = 0; ci < COMBO_SLATES.length; ci++) {
+      const cs = COMBO_SLATES[ci];
+      const tCfg = targets[`slate_${cs.id}`];
+      if (tCfg && tCfg.mode !== 'off') cs1T.push({ quads: cs._quads, tier: tCfg.tier });
+    }
+
+    const pendSp = [];
+    const pendSlate = [];
+    const pendingSpecialIds = new Set();
+    for (let pi = 0; pi < pending.length; pi++) {
+      const p = pending[pi];
+      if (p.kind === 'special') {
+        pendingSpecialIds.add(p.id);
+        pendSp.push({
+          missReq: parseReqList(p.missing),
+          tier: p.tier,
+          advRank: ACTION_RANK.ADVANCE_BASE + (p.have.length * 2),
+        });
+      } else if (p.kind === 'combo_slate') {
+        pendSlate.push({ pairs: BASE_SLATE_BY_ID[p.missingSlateId]._pairs, tier: p.tier });
+      }
+    }
+
+    const startSp = [];
+    const startSlate = [];
+    if (pending.length < config.maxPending) {
+      for (let si = 0; si < SPECIALS.length; si++) {
+        const sp = SPECIALS[si];
+        if (pendingSpecialIds.has(sp.id)) continue;
+        const tCfg = targets[`sp_${sp.id}`];
+        if (!tCfg || (tCfg.mode !== 'multi' && tCfg.mode !== 'multi_perf')) continue;
+        startSp.push({ sr: sp._sortedReq, perfOnly: tCfg.mode === 'multi_perf', tier: tCfg.tier });
+      }
+      for (let ci = 0; ci < COMBO_SLATES.length; ci++) {
+        const cs = COMBO_SLATES[ci];
+        const tCfg = targets[`slate_${cs.id}`];
+        if (!tCfg || tCfg.mode !== 'multi') continue;
+        if (boardSlates.includes(cs.needs[0]) || boardSlates.includes(cs.needs[1])) continue;
+        startSlate.push({
+          pairs1: BASE_SLATE_BY_ID[cs.needs[0]]._pairs,
+          pairs2: BASE_SLATE_BY_ID[cs.needs[1]]._pairs,
+          tier: tCfg.tier,
+        });
+      }
+    }
+
+    return { parTier, greatList, sp1T, cs1T, pendSp, pendSlate, startSp, startSlate, jumpNeed };
+  }
+
+  function evaluatePlanFastCompiled(pQ, pG, n, cp) {
     for (let gi = 0; gi < 8; gi++) { _fc5[gi] = 0; _fc4[gi] = 0; }
     for (let i = 0; i < n; i++) {
-      const q = keyQual(picks[i]);
-      const g = GEM_TO_IDX[picks[i][1]];
-      _fpQ[i] = q;
-      _fpG[i] = g;
-      if (q === QUAL.PERFECT) _fc5[g]++;
-      else if (q === QUAL.FLAWLESS) _fc4[g]++;
+      const q = pQ[i];
+      if (q === QUAL.PERFECT) _fc5[pG[i]]++;
+      else if (q === QUAL.FLAWLESS) _fc4[pG[i]]++;
     }
 
     let bestTier = 99, bestAction = 0, hasP1 = false, has1T = false, hasFinish = false, hasAny = false;
@@ -519,110 +587,121 @@
       }
     };
 
-    const targets = config.targets;
+    const jumpNeed = cp.jumpNeed;
     // 1. Paragon
-    const parCfg = targets.paragon;
-    if (parCfg && parCfg.mode !== 'off') {
+    if (cp.parTier > 0) {
       for (let gi = 0; gi < 8; gi++) {
-        if (_fc5[gi] >= 3) { mark(parCfg.tier, ACTION_RANK.PARAGON, true, false); break; }
+        if (_fc5[gi] >= 3) { mark(cp.parTier, ACTION_RANK.PARAGON, true, false); break; }
       }
     }
     // 2. Great Gems
-    for (let gi = 0; gi < 8; gi++) {
-      const g = GEM_CODES[gi];
-      const tCfg = targets[`6${g}`];
-      if (!tCfg || tCfg.mode === 'off') continue;
-      if (_fc5[gi] >= 2 || (_fc5[gi] + _fc4[gi] >= 3)) {
-        mark(tCfg.tier, gi === GEM_TO_IDX.O ? ACTION_RANK.GREAT_OPAL : ACTION_RANK.GREAT_GEM, true, false);
+    const greatList = cp.greatList;
+    for (let i = 0; i < greatList.length; i++) {
+      const gr = greatList[i];
+      const gi = gr.gi;
+      if (_fc5[gi] >= 2 || (_fc5[gi] + _fc4[gi] >= jumpNeed)) {
+        mark(gr.tier, gr.rank, true, false);
       }
     }
     // 3. 1T Specials
-    for (let si = 0; si < SPECIALS.length; si++) {
-      const sp = SPECIALS[si];
-      const tCfg = targets[`sp_${sp.id}`];
-      if (!tCfg || tCfg.mode === 'off') continue;
-      if (canMatchFast(_fpQ, _fpG, n, sp._req.q, sp._req.g, sp._req.len)) {
-        mark(tCfg.tier, ACTION_RANK.SPECIAL_1T, true, false);
+    const sp1T = cp.sp1T;
+    for (let i = 0; i < sp1T.length; i++) {
+      const s = sp1T[i];
+      if (canMatchFast(pQ, pG, n, s.req.q, s.req.g, s.req.len)) {
+        mark(s.tier, ACTION_RANK.SPECIAL_1T, true, false);
       }
     }
     // 4. 1T Combo Slates
-    for (let ci = 0; ci < COMBO_SLATES.length; ci++) {
-      const cs = COMBO_SLATES[ci];
-      const tCfg = targets[`slate_${cs.id}`];
-      if (!tCfg || tCfg.mode === 'off') continue;
-      for (let qi = 0; qi < cs._quads.length; qi++) {
-        const qr = cs._quads[qi];
-        if (canMatchFast(_fpQ, _fpG, n, qr.q, qr.g, 4)) {
-          mark(tCfg.tier, ACTION_RANK.SLATE_1T, true, false);
+    const cs1T = cp.cs1T;
+    for (let i = 0; i < cs1T.length; i++) {
+      const c = cs1T[i];
+      const quads = c.quads;
+      for (let qi = 0; qi < quads.length; qi++) {
+        const qr = quads[qi];
+        if (canMatchFast(pQ, pG, n, qr.q, qr.g, 4)) {
+          mark(c.tier, ACTION_RANK.SLATE_1T, true, false);
           break;
         }
       }
     }
     // 5. Complete or Advance Pending Sets
-    for (let pi = 0; pi < pending.length; pi++) {
-      const p = pending[pi];
-      if (p.kind === 'special') {
-        if (!p._missReq) p._missReq = parseReqList(p.missing);
-        if (p._missReq.len === 1) {
-          if (canProduceSingleFast(_fpQ, _fpG, n, p._missReq.q[0], p._missReq.g[0], jumpNeed)) {
-            mark(p.tier, ACTION_RANK.COMPLETE, false, true);
-          }
-        } else if (p._missReq.len >= 2) {
-          const mq = p._missReq.q, mg = p._missReq.g, ml = p._missReq.len;
-          for (let mi = 0; mi < ml; mi++) {
-            if (canProduceSingleFast(_fpQ, _fpG, n, mq[mi], mg[mi], jumpNeed)) {
-              mark(p.tier, ACTION_RANK.ADVANCE_BASE + (p.have.length * 2), false, false);
-              break;
-            }
-          }
+    const pendSp = cp.pendSp;
+    for (let i = 0; i < pendSp.length; i++) {
+      const ps = pendSp[i];
+      const mr = ps.missReq;
+      if (mr.len === 1) {
+        if (canProduceSingleFast(pQ, pG, n, mr.q[0], mr.g[0], jumpNeed)) {
+          mark(ps.tier, ACTION_RANK.COMPLETE, false, true);
         }
-      } else if (p.kind === 'combo_slate') {
-        const pairs = BASE_SLATE_BY_ID[p.missingSlateId]._pairs;
-        for (let a = 0; a < pairs.length; a++) {
-          if (canMatchFast(_fpQ, _fpG, n, pairs[a].q, pairs[a].g, 2)) {
-            mark(p.tier, ACTION_RANK.COMPLETE, false, true);
+      } else if (mr.len >= 2) {
+        const mq = mr.q, mg = mr.g, ml = mr.len;
+        for (let mi = 0; mi < ml; mi++) {
+          if (canProduceSingleFast(pQ, pG, n, mq[mi], mg[mi], jumpNeed)) {
+            mark(ps.tier, ps.advRank, false, false);
             break;
           }
+        }
+      }
+    }
+    const pendSlate = cp.pendSlate;
+    for (let i = 0; i < pendSlate.length; i++) {
+      const ps = pendSlate[i];
+      const pairs = ps.pairs;
+      for (let a = 0; a < pairs.length; a++) {
+        if (canMatchFast(pQ, pG, n, pairs[a].q, pairs[a].g, 2)) {
+          mark(ps.tier, ACTION_RANK.COMPLETE, false, true);
+          break;
         }
       }
     }
     // 6. Start New Multi-Turn Targets
-    if (pending.length < config.maxPending) {
-      for (let si = 0; si < SPECIALS.length; si++) {
-        const sp = SPECIALS[si];
-        const tCfg = targets[`sp_${sp.id}`];
-        if (!tCfg || (tCfg.mode !== 'multi' && tCfg.mode !== 'multi_perf')) continue;
-        const perfOnly = (tCfg.mode === 'multi_perf');
-        let alreadyPending = false;
-        for (let pi = 0; pi < pending.length; pi++) {
-          if (pending[pi].kind === 'special' && pending[pi].id === sp.id) { alreadyPending = true; break; }
+    const startSp = cp.startSp;
+    for (let i = 0; i < startSp.length; i++) {
+      const s = startSp[i];
+      const sr = s.sr;
+      const perfOnly = s.perfOnly;
+      for (let ii = 0; ii < sr.len; ii++) {
+        if (perfOnly && sr.q[ii] !== QUAL.PERFECT) continue;
+        if (canProduceSingleFast(pQ, pG, n, sr.q[ii], sr.g[ii], jumpNeed)) {
+          mark(s.tier, ii === 0 ? ACTION_RANK.START_TOP : ACTION_RANK.START_OTHER, false, false);
+          break;
         }
-        if (alreadyPending) continue;
-        const sr = sp._sortedReq;
-        for (let ii = 0; ii < sr.len; ii++) {
-          if (perfOnly && sr.q[ii] !== QUAL.PERFECT) continue;
-          if (canProduceSingleFast(_fpQ, _fpG, n, sr.q[ii], sr.g[ii], jumpNeed)) {
-            mark(tCfg.tier, ii === 0 ? ACTION_RANK.START_TOP : ACTION_RANK.START_OTHER, false, false);
-            break;
-          }
-        }
-      }
-      for (let ci = 0; ci < COMBO_SLATES.length; ci++) {
-        const cs = COMBO_SLATES[ci];
-        const tCfg = targets[`slate_${cs.id}`];
-        if (!tCfg || tCfg.mode !== 'multi') continue;
-        if (boardSlates.includes(cs.needs[0]) || boardSlates.includes(cs.needs[1])) continue;
-        let hit = false;
-        for (let ni = 0; ni < 2 && !hit; ni++) {
-          const pairs = BASE_SLATE_BY_ID[cs.needs[ni]]._pairs;
-          for (let a = 0; a < pairs.length; a++) {
-            if (canMatchFast(_fpQ, _fpG, n, pairs[a].q, pairs[a].g, 2)) { hit = true; break; }
-          }
-        }
-        if (hit) mark(tCfg.tier, ACTION_RANK.START_SLATE, false, false);
       }
     }
-    return { hasAny, hasP1, has1T, hasFinish, bestTier, bestAction };
+    const startSlate = cp.startSlate;
+    for (let i = 0; i < startSlate.length; i++) {
+      const s = startSlate[i];
+      let hit = false;
+      const p1 = s.pairs1;
+      for (let a = 0; a < p1.length; a++) {
+        if (canMatchFast(pQ, pG, n, p1[a].q, p1[a].g, 2)) { hit = true; break; }
+      }
+      if (!hit) {
+        const p2 = s.pairs2;
+        for (let a = 0; a < p2.length; a++) {
+          if (canMatchFast(pQ, pG, n, p2[a].q, p2[a].g, 2)) { hit = true; break; }
+        }
+      }
+      if (hit) mark(s.tier, ACTION_RANK.START_SLATE, false, false);
+    }
+
+    _fastRes.hasAny = hasAny;
+    _fastRes.hasP1 = hasP1;
+    _fastRes.has1T = has1T;
+    _fastRes.hasFinish = hasFinish;
+    _fastRes.bestTier = bestTier;
+    _fastRes.bestAction = bestAction;
+    return _fastRes;
+  }
+
+  function evaluatePlanFast(picks, boardSlates, config, pending, jumpNeed = 3) {
+    const n = picks.length;
+    for (let i = 0; i < n; i++) {
+      _fpQ[i] = keyQual(picks[i]);
+      _fpG[i] = GEM_TO_IDX[picks[i][1]];
+    }
+    const r = evaluatePlanFastCompiled(_fpQ, _fpG, n, compileFastPlan(boardSlates, config, pending, jumpNeed));
+    return { hasAny: r.hasAny, hasP1: r.hasP1, has1T: r.has1T, hasFinish: r.hasFinish, bestTier: r.bestTier, bestAction: r.bestAction };
   }
 
   function evaluatePlan(picks, boardCounts, boardSlates, config, pendingOverride = null, fastMode = false, canDg = null, jumpNeed = 3) {
@@ -706,9 +785,9 @@
           pickIndices: idx5.slice(0, 2),
           boardKeys: [],
         });
-      } else if (idx5Dg.length + idx4.length >= 3) {
-        const take4 = Math.min(idx4.length, 3);
-        const needDg = Math.max(0, 3 - take4);
+      } else if (idx5Dg.length + idx4.length >= jumpNeed) {
+        const take4 = Math.min(idx4.length, jumpNeed);
+        const needDg = Math.max(0, jumpNeed - take4);
         const dgs = [];
         const pickIndices = idx4.slice(0, take4);
         for (let d = 0; d < needDg; d++) {
@@ -716,14 +795,14 @@
           pickIndices.push(idx5Dg[d]);
         }
         recordMatch({
-          uid: `great:${g}:3x4`,
+          uid: `great:${g}:${jumpNeed}x4`,
           tier: tCfg.tier,
           actionRank: rank,
           is1T: true,
           finishesPending: false,
           badge: needDg > 0 ? `DG ${needDg}× → 6${g}` : `6${g} GREAT`,
-          title: `${needDg > 0 ? `Downgrade ${needDg}× ${dispKey(k4)}↓${dispKey(k3)} → ` : ''}Combine 3× ${dispKey(k3)} → 6${g} Great ${GEMS[g].name}`,
-          detail: needDg > 0 ? `1-step downgrade unlocks 3×4${g} → 6${g}` : `3× Flawless → Great`,
+          title: `${needDg > 0 ? `Downgrade ${needDg}× ${dispKey(k4)}↓${dispKey(k3)} → ` : ''}Combine ${jumpNeed}× ${dispKey(k3)} → 6${g} Great ${GEMS[g].name}`,
+          detail: needDg > 0 ? `1-step downgrade unlocks ${jumpNeed}×4${g} → 6${g}` : `${jumpNeed}× Flawless → Great`,
           dgs,
           pickKeys: pickIndices.map(i => picks[i]),
           pickIndices,
@@ -937,6 +1016,190 @@
     return { matches, pending, hasAny, hasP1, has1T, hasFinish, bestTier, bestAction };
   }
 
+  // Detects configured 1-turn goals that are exactly 1 gem candidate away during picks 1..4
+  function detectNearOneTurnGoals(picks, config, canDg = null, jumpNeed = 3) {
+    if (!Array.isArray(picks) || picks.length === 0 || picks.length >= 5) return [];
+    const rem = 5 - picks.length;
+    const remTxt = `${rem} pick${rem > 1 ? 's' : ''} left`;
+    const near = [];
+
+    const formatNeedList = (keys) => keys.map(dispKey).join(' / ');
+    const formatDgNote = (dgs) => dgs.length
+      ? ` (uses ${dgs.map(d => `${dispKey(d.from)}↓${dispKey(d.to)}`).join(', ')})`
+      : '';
+
+    // 1. PARAGON (needs 3x same 5X -> 1 away when exactly 2x 5X)
+    const parCfg = config.targets.paragon;
+    if (parCfg && parCfg.mode !== 'off' && picks.length >= 2) {
+      for (const g of GEM_CODES) {
+        const k4 = `4${g}`;
+        const idx5 = [];
+        for (let i = 0; i < picks.length; i++) if (picks[i] === k4) idx5.push(i);
+        if (idx5.length === 2) {
+          near.push({
+            uid: `near_paragon:${g}`,
+            tier: parCfg.tier,
+            actionRank: ACTION_RANK.PARAGON,
+            badge: '1 AWAY · PARAGON',
+            title: `Paragon (${GEMS[g].name}) — needs ${dispKey(k4)}`,
+            detail: `Have 2× ${dispKey(k4)} · ${remTxt} — mind placement`,
+            needs: [k4],
+            dgs: [],
+            pickKeys: [k4, k4],
+            pickIndices: idx5,
+            boardKeys: [],
+          });
+        }
+      }
+    }
+
+    // 2. GREAT GEMS (6X): 2x 5X OR jumpNeed x {4X, eligible 5X↓4X}
+    for (const g of GEM_CODES) {
+      const tCfg = config.targets[`6${g}`];
+      if (!tCfg || tCfg.mode === 'off') continue;
+      const k4 = `4${g}`, k3 = `3${g}`;
+      const idx5 = [], idx5Dg = [], idx4 = [];
+      for (let i = 0; i < picks.length; i++) {
+        if (picks[i] === k4) {
+          idx5.push(i);
+          if (!canDg || canDg[i] !== false) idx5Dg.push(i);
+        } else if (picks[i] === k3) {
+          idx4.push(i);
+        }
+      }
+      // Skip if 6X is already achievable with current picks
+      if (idx5.length >= 2 || (idx5Dg.length + idx4.length) >= jumpNeed) continue;
+
+      const rank = g === 'O' ? ACTION_RANK.GREAT_OPAL : ACTION_RANK.GREAT_GEM;
+      const canFinishBy2x5 = idx5.length === 1;
+      const canFinishByJump = (idx5Dg.length + idx4.length) === (jumpNeed - 1);
+      if (canFinishBy2x5 || canFinishByJump) {
+        const needs = [];
+        const dgs = [];
+        let pickIndices = [];
+        if (canFinishBy2x5) {
+          needs.push(k4);
+          pickIndices = idx5.slice();
+        }
+        if (canFinishByJump) {
+          if (!needs.includes(k3)) needs.push(k3);
+          if (!needs.includes(k4)) needs.push(k4);
+          if (!canFinishBy2x5) {
+            const take4 = Math.min(idx4.length, jumpNeed - 1);
+            const needDg = Math.max(0, (jumpNeed - 1) - take4);
+            pickIndices = idx4.slice(0, take4);
+            for (let d = 0; d < needDg; d++) {
+              dgs.push({ idx: idx5Dg[d], from: k4, to: k3 });
+              pickIndices.push(idx5Dg[d]);
+            }
+          } else {
+            // Merge idx4 into highlighted picks since either 5X or 4X finishes 6X
+            for (const i of idx4) if (!pickIndices.includes(i)) pickIndices.push(i);
+          }
+        }
+        near.push({
+          uid: `near_great:${g}`,
+          tier: tCfg.tier,
+          actionRank: rank,
+          badge: `1 AWAY · 6${g} GREAT`,
+          title: `6${g} Great ${GEMS[g].name} — needs ${formatNeedList(needs)}`,
+          detail: `Have ${pickIndices.map(i => dispKey(picks[i])).join(' + ')}${formatDgNote(dgs)} · ${remTxt} — mind placement`,
+          needs,
+          dgs,
+          pickKeys: pickIndices.map(i => picks[i]),
+          pickIndices,
+          boardKeys: [],
+        });
+      }
+    }
+
+    // 3. 1-TURN SPECIALS (1 ingredient away from completing in 1 turn)
+    for (const sp of SPECIALS) {
+      const tCfg = config.targets[`sp_${sp.id}`];
+      if (!tCfg || tCfg.mode === 'off') continue;
+      if (picks.length < sp.ing.length - 1) continue;
+      if (matchPicksExactOrDg(picks, sp.ing, canDg)) continue;
+
+      let bestHit = null;
+      const needKeys = [];
+      for (let omit = 0; omit < sp.ing.length; omit++) {
+        const rest = sp.ing.filter((_, idx) => idx !== omit);
+        const hit = matchPicksExactOrDg(picks, rest, canDg);
+        if (hit) {
+          const missKey = sp.ing[omit];
+          if (!needKeys.includes(missKey)) needKeys.push(missKey);
+          if (!bestHit || hit.dgCount < bestHit.dgCount) bestHit = hit;
+        }
+      }
+      if (bestHit) {
+        near.push({
+          uid: `near_sp:${sp.id}`,
+          tier: tCfg.tier,
+          actionRank: ACTION_RANK.SPECIAL_1T,
+          badge: '1 AWAY · 1T SPECIAL',
+          title: `${sp.name} — needs ${formatNeedList(needKeys)}`,
+          detail: `Have ${bestHit.usedIdx.map(i => dispKey(picks[i])).join(' + ')}${formatDgNote(bestHit.dgs)} · ${remTxt} — mind placement`,
+          needs: needKeys,
+          dgs: bestHit.dgs,
+          pickKeys: bestHit.usedIdx.map(i => picks[i]),
+          pickIndices: bestHit.usedIdx,
+          boardKeys: [],
+        });
+      }
+    }
+
+    // 4. 1-TURN COMBO SLATES (3 of 4 pieces in picks -> 1 gem away)
+    if (picks.length >= 3) {
+      for (const cs of COMBO_SLATES) {
+        const tCfg = config.targets[`slate_${cs.id}`];
+        if (!tCfg || tCfg.mode === 'off') continue;
+        const s1 = BASE_SLATE_BY_ID[cs.needs[0]];
+        const s2 = BASE_SLATE_BY_ID[cs.needs[1]];
+
+        let alreadyComplete = false;
+        let bestHit = null;
+        const needKeys = [];
+        for (const a of s1.alts) {
+          for (const b of s2.alts) {
+            const reqs = [s1.core, a, s2.core, b];
+            if (matchPicksExactOrDg(picks, reqs, canDg)) {
+              alreadyComplete = true;
+              break;
+            }
+            for (let omit = 0; omit < 4; omit++) {
+              const rest = reqs.filter((_, idx) => idx !== omit);
+              const hit = matchPicksExactOrDg(picks, rest, canDg);
+              if (hit) {
+                const missKey = reqs[omit];
+                if (!needKeys.includes(missKey)) needKeys.push(missKey);
+                if (!bestHit || hit.dgCount < bestHit.dgCount) bestHit = hit;
+              }
+            }
+          }
+          if (alreadyComplete) break;
+        }
+        if (!alreadyComplete && bestHit) {
+          near.push({
+            uid: `near_slate:${cs.id}`,
+            tier: tCfg.tier,
+            actionRank: ACTION_RANK.SLATE_1T,
+            badge: '1 AWAY · 1T SLATE',
+            title: `${cs.name} — needs ${formatNeedList(needKeys)}`,
+            detail: `Have ${bestHit.usedIdx.map(i => dispKey(picks[i])).join(' + ')}${formatDgNote(bestHit.dgs)} · ${remTxt} — mind placement`,
+            needs: needKeys,
+            dgs: bestHit.dgs,
+            pickKeys: bestHit.usedIdx.map(i => picks[i]),
+            pickIndices: bestHit.usedIdx,
+            boardKeys: [],
+          });
+        }
+      }
+    }
+
+    near.sort((a, b) => (a.tier - b.tier) || (b.actionRank - a.actionRank) || (a.dgs.length - b.dgs.length));
+    return near;
+  }
+
   // =========================================================================
   // 4. FAST CRN ODDS ENGINE (Repick Odds + Gem Contract Hit Odds)
   // =========================================================================
@@ -953,8 +1216,10 @@
     };
     const resolveSlate = (val) => {
       if (!val) return null;
-      const s = String(val).toLowerCase().replace(/[^a-z0-9]+/g, '_');
-      const found = BASE_SLATES.find(b => b.id === s || s.includes(b.id) || b.name.toLowerCase().includes(s.replace(/_/g, ' ')));
+      const s = String(val).toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+      if (s.length < 2) return null;
+      const sSpaced = s.replace(/_/g, ' ');
+      const found = BASE_SLATES.find(b => b.id === s || s.includes(b.id) || (sSpaced.length >= 3 && b.name.toLowerCase().includes(sSpaced)));
       return found ? found.id : null;
     };
 
@@ -995,37 +1260,81 @@
     return QUAL.PERFECT;
   }
 
-  function generateCRNPool(probs, nTrials) {
-    const rolls = new Array(nTrials);
+  function generateCRNPoolTyped(probs, nTrials) {
+    const poolQ = new Int8Array(nTrials * 5);
+    const poolG = new Int8Array(nTrials * 5);
     const altRands = new Float64Array(nTrials);
     for (let t = 0; t < nTrials; t++) {
-      rolls[t] = [
-        makeKey(sampleQuality(probs), GEM_CODES[(Math.random() * 8) | 0]),
-        makeKey(sampleQuality(probs), GEM_CODES[(Math.random() * 8) | 0]),
-        makeKey(sampleQuality(probs), GEM_CODES[(Math.random() * 8) | 0]),
-        makeKey(sampleQuality(probs), GEM_CODES[(Math.random() * 8) | 0]),
-        makeKey(sampleQuality(probs), GEM_CODES[(Math.random() * 8) | 0]),
-      ];
+      const off = t * 5;
+      for (let i = 0; i < 5; i++) {
+        poolQ[off + i] = sampleQuality(probs);
+        poolG[off + i] = (Math.random() * 8) | 0;
+      }
       altRands[t] = Math.random();
     }
-    return { rolls, altRands };
+    return { poolQ, poolG, altRands };
   }
 
-  function applyContract(baseRoll, altRand, contract) {
-    if (!contract) return baseRoll;
-    const roll = baseRoll.slice();
-    if (contract.kind === 'perfect_writ' && contract.gemCode) {
-      roll[0] = makeKey(QUAL.PERFECT, contract.gemCode);
-    } else if (contract.kind === 'attune' && contract.gemCode) {
-      roll[0] = makeKey(keyQual(roll[0]), contract.gemCode);
-    } else if (contract.kind === 'slate_kit' && contract.slateId) {
-      const sObj = BASE_SLATE_BY_ID[contract.slateId];
-      if (sObj) {
-        roll[0] = sObj.core;
-        if (sObj.alts.length > 0) roll[1] = sObj.alts[Math.floor(altRand * sObj.alts.length) % sObj.alts.length];
+  function decodeCRNPool(poolOverride, nTrials) {
+    const poolQ = new Int8Array(nTrials * 5);
+    const poolG = new Int8Array(nTrials * 5);
+    const rolls = poolOverride.rolls;
+    for (let t = 0; t < nTrials; t++) {
+      const roll = rolls[t];
+      const off = t * 5;
+      for (let i = 0; i < 5; i++) {
+        const k = roll[i];
+        poolQ[off + i] = keyQual(k);
+        poolG[off + i] = GEM_TO_IDX[k[1]];
       }
     }
-    return roll;
+    return { poolQ, poolG, altRands: poolOverride.altRands };
+  }
+
+  function compileContractSpec(contract) {
+    if (!contract) return null;
+    if (contract.kind === 'perfect_writ' && contract.gemCode) {
+      return { kind: 1, gemIdx: GEM_TO_IDX[contract.gemCode] };
+    }
+    if (contract.kind === 'attune' && contract.gemCode) {
+      return { kind: 2, gemIdx: GEM_TO_IDX[contract.gemCode] };
+    }
+    if (contract.kind === 'slate_kit' && contract.slateId) {
+      const sObj = BASE_SLATE_BY_ID[contract.slateId];
+      if (sObj) {
+        const altQ = new Int8Array(sObj.alts.length);
+        const altG = new Int8Array(sObj.alts.length);
+        for (let i = 0; i < sObj.alts.length; i++) {
+          altQ[i] = keyQual(sObj.alts[i]);
+          altG[i] = GEM_TO_IDX[sObj.alts[i][1]];
+        }
+        return { kind: 3, coreQ: keyQual(sObj.core), coreG: GEM_TO_IDX[sObj.core[1]], altQ, altG, altLen: sObj.alts.length };
+      }
+    }
+    return null;
+  }
+
+  function fillTrialRoll(poolQ, poolG, off, altRand, cSpec) {
+    _fpQ[0] = poolQ[off];     _fpG[0] = poolG[off];
+    _fpQ[1] = poolQ[off + 1]; _fpG[1] = poolG[off + 1];
+    _fpQ[2] = poolQ[off + 2]; _fpG[2] = poolG[off + 2];
+    _fpQ[3] = poolQ[off + 3]; _fpG[3] = poolG[off + 3];
+    _fpQ[4] = poolQ[off + 4]; _fpG[4] = poolG[off + 4];
+    if (!cSpec) return;
+    if (cSpec.kind === 1) {
+      _fpQ[0] = QUAL.PERFECT;
+      _fpG[0] = cSpec.gemIdx;
+    } else if (cSpec.kind === 2) {
+      _fpG[0] = cSpec.gemIdx;
+    } else if (cSpec.kind === 3) {
+      _fpQ[0] = cSpec.coreQ;
+      _fpG[0] = cSpec.coreG;
+      if (cSpec.altLen > 0) {
+        const ai = Math.floor(altRand * cSpec.altLen) % cSpec.altLen;
+        _fpQ[1] = cSpec.altQ[ai];
+        _fpG[1] = cSpec.altG[ai];
+      }
+    }
   }
 
   // Exact analytical 1-turn hit probability for a single missing Special piece:
@@ -1082,7 +1391,9 @@
 
     const N = 1200;
     const C_N = 600;
-    const pool = poolOverride || generateCRNPool(probs, N);
+    const { poolQ, poolG, altRands } = poolOverride ? decodeCRNPool(poolOverride, N) : generateCRNPoolTyped(probs, N);
+    const compiled = compileFastPlan(boardSlates, config, pending, jumpNeed);
+    const actSpec = compileContractSpec(activeContract);
     const needContracts = state.mode === 'season3' && state.contractsEnabled !== false && !activeContract && !state.isWaveActive;
     const tierWt = (r) => !r.hasAny ? 0 : (r.bestTier === 1 ? 6 : (r.bestTier === 2 ? (r.has1T || r.hasFinish ? 3 : 1.5) : 1));
 
@@ -1093,8 +1404,8 @@
     let bAnyC = 0, b1TC = 0, bP1C = 0, bFinC = 0, bWC = 0;
 
     for (let t = 0; t < N; t++) {
-      const roll = applyContract(pool.rolls[t], pool.altRands[t], activeContract);
-      const r = evaluatePlan(roll, boardCounts, boardSlates, config, pending, true, null, jumpNeed);
+      fillTrialRoll(poolQ, poolG, t * 5, altRands[t], actSpec);
+      const r = evaluatePlanFastCompiled(_fpQ, _fpG, 5, compiled);
       if (r.hasAny) cAny++;
       if (r.hasP1) cP1++;
       if (r.has1T) c1T++;
@@ -1135,10 +1446,11 @@
       }
 
       for (const sp of specs) {
+        const cSpec = compileContractSpec(sp);
         let hitAny = 0, hit1T = 0, hitP1 = 0, hitFin = 0, sumW = 0;
         for (let t = 0; t < C_N; t++) {
-          const roll = applyContract(pool.rolls[t], pool.altRands[t], sp);
-          const r = evaluatePlan(roll, boardCounts, boardSlates, config, pending, true, null, jumpNeed);
+          fillTrialRoll(poolQ, poolG, t * 5, altRands[t], cSpec);
+          const r = evaluatePlanFastCompiled(_fpQ, _fpG, 5, compiled);
           if (r.hasAny) hitAny++;
           if (r.has1T) hit1T++;
           if (r.hasP1) hitP1++;
@@ -1261,11 +1573,15 @@
       for (let a = 0; a < pts.length; a++) {
         for (let b = a + 1; b < pts.length; b++) {
           const di = pts[b].i - pts[a].i;
-          if (Math.abs(di) >= 2) {
-            tilePx = (pts[b].x - pts[a].x) / di;
-            originX = pts[a].x - pts[a].i * tilePx;
-            originY = pts[a].y - pts[a].j * tilePx;
-            return { tilePx, originX, originY };
+          const dx = pts[b].x - pts[a].x;
+          if (Math.abs(di) >= 2 && dx !== 0) {
+            const nextTilePx = dx / di;
+            if (nextTilePx > 0) {
+              tilePx = nextTilePx;
+              originX = pts[a].x - pts[a].i * tilePx;
+              originY = pts[a].y - pts[a].j * tilePx;
+              return { tilePx, originX, originY };
+            }
           }
         }
       }
@@ -1520,7 +1836,7 @@
     module.exports = {
       QUAL, ACTION_RANK, GEMS, SPECIALS, BASE_SLATES, COMBO_SLATES, CHANCE_TABLE,
       buildDefaultConfig, matchPicksExactOrDg, matchSingleKeep, detectPendingSets,
-      evaluatePlan, parseActiveContract, exactSinglePieceProb, computeOdds,
+      evaluatePlan, detectNearOneTurnGoals, parseActiveContract, exactSinglePieceProb, computeOdds,
       readLiveSceneState, updateRoundPickTracker, updateEconTracker,
     };
     return;
@@ -1616,6 +1932,10 @@
     .gtp-tier-btn.p2 { background: #15803d; color: #dcfce7; }
     .gtp-tier-btn.p3 { background: #0369a1; color: #e0f2fe; }
     .gtp-hint { color: #cbd5e1; font-size: 10.5px; text-align: center; padding: 4px; }
+    .gtp-near-alert {
+      background: rgba(245, 158, 11, 0.14); border: 1px solid #f59e0b; border-radius: 6px;
+      padding: 5px 7px; font-size: 10.5px; color: #fef3c7; line-height: 1.35; margin-bottom: 4px;
+    }
   `;
   document.head.appendChild(style);
 
@@ -1714,7 +2034,7 @@
     if (pinnedCoords && !collapsed) showTileHighlights(pinnedCoords);
   });
 
-  const clearHighlights = () => { hlSvg.innerHTML = ''; };
+  const clearHighlights = () => { hlSvg.replaceChildren(); };
 
   function showTileHighlights(coords) {
     clearHighlights();
@@ -1891,7 +2211,7 @@
       }).join('') + `</div>`;
   }
 
-  function renderMatchesList(picks, evalRes) {
+  function renderMatchesList(picks, evalRes, nearGoals = []) {
     if (state.isWaveActive) {
       elMatches.innerHTML = `<div class="gtp-hint">Wave in progress.</div>`;
     } else if (state.pickResolved) {
@@ -1899,7 +2219,36 @@
     } else if (picks.length === 0) {
       elMatches.innerHTML = `<div class="gtp-hint">Place 5 gems to highlight goal matches.</div>`;
     } else if (picks.length < 5) {
-      elMatches.innerHTML = `<div class="gtp-hint">Placed ${picks.length}/5 gems — place all 5 to evaluate choices.</div>`;
+      if (nearGoals.length === 0) {
+        elMatches.innerHTML = `<div class="gtp-hint">Placed ${picks.length}/5 gems — place all 5 to evaluate choices.</div>`;
+        return;
+      }
+      if (pinnedMatchUid && !nearGoals.some(m => m.uid === pinnedMatchUid)) {
+        pinnedMatchUid = null;
+        pinnedCoords = null;
+        clearHighlights();
+      }
+      const rem = 5 - picks.length;
+      const visible = showAllMatches ? nearGoals : nearGoals.slice(0, 4);
+      const hiddenCount = nearGoals.length - visible.length;
+      const moreBtn = nearGoals.length > 4
+        ? `<button class="gtp-more-btn" data-act="toggle-more">${showAllMatches ? 'Show top 4' : `Show all (+${hiddenCount} more)`}</button>`
+        : '';
+      elMatches.innerHTML = `<div class="gtp-near-alert">⚠ <b>1-Turn Goal 1 gem away</b> (${picks.length}/5 placed, ${rem} left) — be mindful of placement for the rest of your picks!</div><div style="display:flex;flex-direction:column;gap:4px;">` +
+        visible.map(m => {
+          const coords = resolveCoordsForMatch(m);
+          const hl = escHtml(JSON.stringify(coords));
+          const isPinned = pinnedMatchUid === m.uid;
+          if (isPinned) pinnedCoords = coords;
+          return `<div class="gtp-move t${m.tier}${isPinned ? ' pinned' : ''}" data-uid="${escHtml(m.uid)}" data-hl="${hl}" title="Hover to preview placed tiles · Click to ${isPinned ? 'unpin' : 'pin'} highlights">
+            <div class="gtp-move-top">
+              <span class="gtp-pill p${m.tier}" title="Priority tier P${m.tier}">P${m.tier}</span>
+              <span class="gtp-pill">${isPinned ? '📌 ' : ''}${escHtml(m.badge)}</span>
+            </div>
+            <div style="font-weight:700;color:#f8fafc;">${escHtml(m.title)}</div>
+            <div style="font-size:10px;color:#cbd5e1;margin-top:1px;">${escHtml(m.detail)}</div>
+          </div>`;
+        }).join('') + `</div>${moreBtn}`;
     } else if (evalRes.matches.length === 0) {
       elMatches.innerHTML = `<div class="gtp-hint" style="color:#f87171;">No configured goal match in these 5 picks.</div>`;
     } else {
@@ -1959,6 +2308,7 @@
     const rLbl = rCost === 0 ? 'FREE' : `${rCost}g`;
     elContracts.innerHTML = `<div class="gtp-sec-lbl">Best Contracts vs. Repick (${rLbl})</div><div style="display:flex;flex-direction:column;gap:4px;">` +
       lastOddsCache.contracts.map(c => {
+        const canAfford = (state.gold || 0) >= c.cost;
         let cmpTxt, cmpCol;
         if (rCost === 0) {
           cmpTxt = 'Free repick';
@@ -1977,13 +2327,13 @@
           ? 'Use your free repick before buying a contract'
           : `Contract ROI: ${c.valPer100g.toFixed(2)}/100g vs Repick (${rCost}g): ${c.repickValPer100g.toFixed(2)}/100g` +
             (Number.isFinite(c.rollsToBeatRepick) ? ` (beats repick at ≥${c.rollsToBeatRepick} roll${c.rollsToBeatRepick > 1 ? 's' : ''} this turn)` : '');
-        return `<div class="gtp-ct-row ${c.canAfford ? '' : 'cant'}" title="${escHtml(tip)}">
+        return `<div class="gtp-ct-row ${canAfford ? '' : 'cant'}" title="${escHtml(tip)}">
           <div>
             <div style="font-weight:700;color:#f1f5f9;">${escHtml(c.label)}</div>
             <div style="font-size:10px;color:#4ade80;">${escHtml(c.driver)}</div>
           </div>
           <div style="text-align:right;white-space:nowrap;">
-            <div style="font-weight:800;color:${c.canAfford ? '#fbbf24' : '#94a3b8'};">${c.cost}g</div>
+            <div style="font-weight:800;color:${canAfford ? '#fbbf24' : '#94a3b8'};">${c.cost}g</div>
             <div style="font-size:9.5px;font-weight:700;color:${cmpCol};">${cmpTxt}</div>
           </div>
         </div>`;
@@ -1999,7 +2349,8 @@
     const picks = state.picks || [];
     const pickCanDg = Array.isArray(state.pickCanDg) && state.pickCanDg.length === picks.length ? state.pickCanDg : null;
     const readyToEvaluate = picks.length === 5 && !state.pickResolved && !state.isWaveActive;
-    const picksSig = readyToEvaluate ? `${state.level}:${state.repicksUsed}:${picks.join(',')}:${(pickCanDg || []).join(',')}` : '';
+    const midPickPhase = picks.length > 0 && picks.length < 5 && !state.pickResolved && !state.isWaveActive;
+    const picksSig = (readyToEvaluate || midPickPhase) ? `${state.level}:${state.repicksUsed}:${picks.join(',')}:${(pickCanDg || []).join(',')}` : '';
     if (picksSig !== lastPicksSig) {
       lastPicksSig = picksSig;
       showAllMatches = false;
@@ -2011,21 +2362,25 @@
     const evalRes = readyToEvaluate
       ? evaluatePlan(picks, boardCounts, boardSlates, config, null, false, pickCanDg, jumpNeed)
       : { matches: [], pending: detectPendingSets(boardCounts, boardSlates, config), hasAny: false, bestTier: 99, bestAction: 0 };
+    const nearGoals = midPickPhase ? detectNearOneTurnGoals(picks, config, pickCanDg, jumpNeed) : [];
 
     renderStatusBar(actC);
     renderPendingSets(evalRes.pending, probs, jumpNeed);
     renderPicksStrip(picks, pickCanDg);
-    renderMatchesList(picks, evalRes);
+    renderMatchesList(picks, evalRes, nearGoals);
 
-    const oddsFp = JSON.stringify({
-      m: state.mode, c: state.chanceLevel, b: state.board, sl: state.slates,
-      ct: state.activeGemContract, w: state.isWaveActive,
-      bt: evalRes.bestTier, ba: evalRes.bestAction, cp: state.liveContractPrices,
-      g: state.gold, r: state.repicksUsed, rp: state.liveRepickPrice, cfg: config,
-    });
-    if (oddsFp !== lastOddsFp) {
-      lastOddsFp = oddsFp;
-      lastOddsCache = computeOdds(state, config, evalRes);
+    const needContracts = state.mode === 'season3' && state.contractsEnabled !== false && !actC && !state.isWaveActive;
+    if (readyToEvaluate || needContracts) {
+      const oddsFp = JSON.stringify({
+        m: state.mode, ce: state.contractsEnabled, c: state.chanceLevel, lp: state.liveProbs,
+        b: state.board, sl: state.slates, ct: state.activeGemContract, w: state.isWaveActive,
+        bt: evalRes.bestTier, ba: evalRes.bestAction, cp: state.liveContractPrices, pt: state.purchaseTier,
+        r: state.repicksUsed, rp: state.liveRepickPrice, fr: state.freeRepick, cfg: config,
+      });
+      if (oddsFp !== lastOddsFp) {
+        lastOddsFp = oddsFp;
+        lastOddsCache = computeOdds(state, config, evalRes);
+      }
     }
 
     renderRepickBox(readyToEvaluate);
@@ -2230,6 +2585,10 @@
   const roundPickTracker = { roundKey: null, maxPicksSeen: 0, initByPos: Object.create(null), downgradedPos: new Set() };
 
   function syncFromPage(force = false) {
+    if (liveScene && liveScene.sys && liveScene.sys.isDestroyed) {
+      liveScene = null;
+      return;
+    }
     if (window.__GTD_SCENE__ && !liveScene) liveScene = window.__GTD_SCENE__;
     if (!liveScene) return;
     const live = readLiveSceneState(liveScene);
@@ -2240,8 +2599,8 @@
 
     const fpGold = (live.isWaveActive && live.picks.length === 0) ? Math.floor((live.gold || 0) / 100) : live.gold;
     const fp = JSON.stringify({
-      m: live.mode, l: live.level, c: live.chanceLevel, g: fpGold, lv: live.lives, r: live.repicksUsed,
-      rp: live.liveRepickPrice, b: live.board, sl: live.slates, p: live.picks, cdg: live.pickCanDg, pr: live.pickResolved,
+      m: live.mode, l: live.level, c: live.chanceLevel, lp: live.liveProbs, g: fpGold, lv: live.lives, r: live.repicksUsed,
+      rp: live.liveRepickPrice, fr: live.freeRepick, b: live.board, sl: live.slates, p: live.picks, cdg: live.pickCanDg, pr: live.pickResolved,
       ct: live.activeGemContract, cp: live.liveContractPrices, w: live.isWaveActive,
       nl: live.nextLifeCost, clk: live.curWaveLeaks,
       inc: live.recentTurnIncomes.map(x => `${x.gold}:${x.leaks}`),
@@ -2255,7 +2614,7 @@
 
   attachSceneHook();
   setInterval(() => {
-    if (!liveScene) attachSceneHook();
+    if (!liveScene || (liveScene.sys && liveScene.sys.isDestroyed)) attachSceneHook();
     syncFromPage(false);
   }, 500);
   if (liveScene) syncFromPage(true);
